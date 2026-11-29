@@ -1,0 +1,10 @@
+/docs
+/Debug
+/Release
+/Test
+/.pio
+/.launches
+/.venv
+/.devcerts
+/include/dev_tls_credentials.h
+./vscode

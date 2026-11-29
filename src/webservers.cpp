@@ -1,0 +1,371 @@
+/** 
+ * Web http/https/UDP/TCP servers
+ */
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <PsychicHttp.h>
+#include "AsyncUDP.h"
+#include <ArduinoJson.h>
+
+#include "config.h"
+#include "defines.h"
+#include "html.cpp"
+#include "webservers.h"
+
+extern Preferences config;
+extern String errStr;
+extern String processor(const String &var);
+extern bool flagRestart;
+extern volatile uint8_t ph_hop;
+extern volatile bool ph_test;
+extern volatile bool ph_debug;
+extern volatile uint8_t ph_preamble;
+extern void ph_setup_sync();
+extern bool got2ndRadio;
+
+PsychicHttpServer webServer(80); // for config page & and link'ed files
+PsychicWebSocketHandler websocketHandler; // for map page
+uint8_t WSopenClients = 0;
+QueueHandle_t nmeaSentences = xQueueCreate(MAX_NMEA_QUEUE_LEN, NMEA_MAX_SENTENCE_LEN + 1);  // queue for NMEA sentences (AIS & GPS).  +1 for null terminator.  Each sentence is a complete NMEA sentence with checksum, CRLF and null termination .  Sentences are sent to UDP, TCP, Serial and terminal (NOT to map!). Size is less than min network packet (1200bytes)
+
+AsyncUDP UDPserver; // UDP server
+WiFiServer TCPserver; // TCP server
+WiFiClient TCPclient;  // TCP client
+
+// called by web server index.html template to fill variables in page template with current settings
+String processor(const String &var)
+{
+  if (var.equals("VERSION"))
+    return VERSION;
+  else if (var.equals("nSSID"))
+    return config.getString("nSSID");
+  else if (var.equals("nPASSW"))
+    return config.getString("nPASSW");
+  else if (var.equals("aSSID"))
+    return config.getString("aSSID");
+  else if (var.equals("aIP"))
+    return IPAddress(config.getUInt("aIP")).toString();
+  else if (var.equals("aPASSW"))
+    return config.getString("aPASSW");
+  else if (var.equals("aSUBNET"))
+    return IPAddress(config.getUInt("aSUBNET")).toString();
+  else if (var.equals("NMEA_PORT"))
+    return String(config.getUInt("NMEA_PORT"));
+  else if (var.equals("GEO"))
+    return String(config.getUInt("GPS") == GPS_WEB); // true if geolocation is enabled
+  else if (var.startsWith("B"))
+  {
+    if (var.endsWith(String(config.getUInt("NMEA_BAUD"))))
+      return "selected";
+  }
+  else if (var.startsWith("IB"))
+  {
+    if (var.endsWith(String(config.getUInt("NMEAIN_BAUD"))))
+      return "selected";
+  }
+  else if (var.startsWith("GP"))
+  {
+    if (var.endsWith(String(config.getUInt("GPS"))))
+      return "selected";
+  }
+  else if (var.startsWith("P"))
+  {
+    if (var.substring(1) == String(config.getUInt("PREAMBLE")))
+      return "selected";
+  }
+  else if (var.equals("HOPCH"))
+    return got2ndRadio ? "none" : "block";
+  else if (var.startsWith("H"))
+  {
+    if (var.substring(1) == String(config.getUInt("HOP")))
+      return "selected";
+  }
+  else if (var.equals("ERR"))
+    return errStr.isEmpty() ? "none" : "block";
+  else if (var.equals("ERRSTR"))
+    return errStr;
+  else if (var.equals("TEST"))
+    return config.getBool("TEST") ? "checked" : "";
+  else if (var.equals("DEBUG"))
+    return config.getBool("DEBUG") ? "checked" : "";
+  else if (var.equals("URL"))
+    return  WiFi.softAPIP().toString(); // return the access point IP address (can't be network IP as not allowed) for the web page
+  else if (var.equals("LOCALCNCT"))
+    return String(WiFi.status() == WL_CONNECTED ? "" : "NOT");
+  else if (var.equals("LOCALIP"))
+    return String(WiFi.status() == WL_CONNECTED ? " at http://" + WiFi.localIP().toString() : "");
+  else if (var.equals("CPA"))
+    return String(config.getFloat("CPA"));
+  else if (var.equals("MAPSIZE"))
+    return String(config.getUInt("MAPSIZE"));
+
+  return "";
+}
+
+static esp_err_t sendTemplate(PsychicRequest *request, const char *contentType, const char *content)
+{
+  PsychicStreamResponse response(request->response(), contentType);
+  response.beginSend();
+  TemplatePrinter printer(response, [](Print &output, const char *parameter) {
+    output.print(processor(String(parameter)));
+    return true;
+  });
+  printer.print(content);
+  printer.flush();
+  return response.endSend();
+}
+
+static esp_err_t updateConfig(PsychicRequest *request, PsychicResponse *)
+{
+  if (request->host().indexOf(WiFi.softAPIP().toString()) == -1)
+    return request->response()->send(200, "text/html", no_access_html);
+
+  errStr = "";
+  request->loadParams();
+  bool tempTest = request->hasParam("TEST", true);
+  bool tempDebug = request->hasParam("DEBUG", true);
+  const char *fields[] = {"nSSID", "nPASSW", "aSSID", "aPASSW", "aIP", "aSUBNET", "NMEA_PORT", "NMEA_BAUD", "NMEAIN_BAUD", "GPS", "PREAMBLE", "HOP"};
+
+  for (const char *field : fields) {
+    PsychicWebParameter *param = request->getParam(field, true);
+    if (!param)
+      continue;
+
+    String name = field;
+    String value = param->value();
+    if (name == "nSSID" || name == "aSSID") {
+      if (value.length() < MAX_SSID_LEN) {
+        config.putString(name.c_str(), value);
+        flagRestart = true;
+      } else
+        errStr = name == "nSSID" ? "Network SSID too long" : "Access point SSID too long";
+    } else if (name == "nPASSW" || name == "aPASSW") {
+      if (value.length() < MAX_PASSW_LEN) {
+        config.putString(name.c_str(), value);
+        flagRestart = true;
+      } else
+        errStr = name == "nPASSW" ? "Network password too long" : "Access point password too long";
+    } else if (name == "aIP" || name == "aSUBNET") {
+      IPAddress address;
+      if (address.fromString(value)) {
+        config.putUInt(name.c_str(), static_cast<uint32_t>(address));
+        flagRestart = true;
+      } else
+        errStr = name == "aIP" ? "Invalid Access Point IP address format" : "Invalid Access Point Subnet Mask format";
+    } else if (name == "NMEA_PORT") {
+      int port = value.toInt();
+      if (port > 0 && port <= 65535) {
+        config.putUInt("NMEA_PORT", port);
+        flagRestart = true;
+      } else
+        errStr = "Invalid NMEA Port number";
+    } else if (name == "NMEA_BAUD" || name == "NMEAIN_BAUD") {
+      uint32_t baud = value.toInt();
+      if (baud == 48 || baud == 96 || baud == 384 || baud == 576 || baud == 1152) {
+        config.putUInt(name.c_str(), baud);
+        if (name == "NMEA_BAUD")
+          Serial.begin(baud * 100);
+        else
+          Serial1.begin(baud * 100, SERIAL_8N1, SERIAL1_RXPIN, SERIAL1_TXPIN);
+      } else
+        errStr = name == "NMEA_BAUD" ? "Invalid NMEA output baud rate" : "Invalid NMEA input baud rate";
+    } else if (name == "GPS") {
+      uint32_t gps = value.toInt();
+      if (gps < GPS_MAX) {
+        config.putUInt(name.c_str(), gps);
+      } else
+        errStr = "Invalid GPS source specified";
+    } else if (name == "PREAMBLE") {
+      uint32_t preamble = value.toInt();
+      if (preamble == 4 || preamble == 8 || preamble == 12 || preamble == 16 || preamble == 20 || preamble == 24) {
+        config.putUInt("PREAMBLE", preamble);
+        ph_preamble = preamble;
+        ph_setup_sync();
+      } else
+        errStr = "Invalid preamble length";
+    } else if (name == "HOP") {
+      uint32_t hopMode = value.toInt();
+      if (hopMode < HOP_MAX) {
+        config.putUInt("HOP", hopMode);
+        ph_hop = hopMode;
+      } else
+        errStr = "Invalid channel mode";
+    }
+  }
+
+  if (errStr.isEmpty()) {
+    flagRestart = flagRestart || (tempTest != config.getBool("TEST"));
+    config.putBool("TEST", tempTest);
+    ph_test = tempTest;
+    config.putBool("DEBUG", tempDebug);
+    ph_debug = tempDebug;
+  } else {
+    errStr = "ERROR: " + errStr;
+    if (config.getBool("DEBUG")) Serial.println(errStr + "\n");
+  }
+
+  return sendTemplate(request, "text/html", index_html);
+}
+
+static esp_err_t updateMapSettings(PsychicRequest *request, PsychicResponse *)
+{
+  request->loadParams();
+  bool valid = true;
+  PsychicWebParameter *cpaParam = request->getParam("CPA", true);
+  PsychicWebParameter *mapSizeParam = request->getParam("MAPSIZE", true);
+  float cpa = config.getFloat("CPA");
+  int mapSize = config.getUInt("MAPSIZE");
+
+  if (cpaParam) {
+    cpa = cpaParam->value().toFloat();
+    valid = valid && cpa >= 0.01 && cpa < 20;
+  }
+  if (mapSizeParam) {
+    mapSize = mapSizeParam->value().toInt();
+    valid = valid && mapSize >= 1 && mapSize <= 20;
+  }
+
+  errStr = "";
+  if (!valid) {
+    errStr = "ERROR: Invalid map settings received";
+    if (config.getBool("DEBUG"))
+      Serial.println("Invalid map settings received");
+  } else {
+    if (cpaParam)
+      config.putFloat("CPA", cpa);
+    if (mapSizeParam)
+      config.putUInt("MAPSIZE", mapSize);
+  }
+
+  return request->response()->send(200, "text/plain", "OK");
+}
+
+void webServersStart()
+{
+  // HTTP (non-SSL) server endpoints
+  webServer.on("/style.css", HTTP_GET, [](PsychicRequest *request, PsychicResponse *) {
+    return request->response()->send(200, "text/css", style_css);
+  });
+  // config page ONLY on AP!
+  webServer.on("/", HTTP_GET, [](PsychicRequest *request, PsychicResponse *) {
+    return sendTemplate(request, "text/html", index_html);
+  })->addFilter(ON_AP_FILTER);
+  webServer.on("/", HTTP_POST, updateConfig)->addFilter(ON_AP_FILTER);
+  
+  webServer.on("/map", HTTP_GET, [](PsychicRequest *request, PsychicResponse *) {
+    PsychicResponse response(request);
+    return sendTemplate(request, "text/html", map_html);
+  });
+  webServer.on("/map", HTTP_POST, updateMapSettings);
+  
+  webServer.on("/map.js", HTTP_GET, [](PsychicRequest *request, PsychicResponse *) {
+    PsychicResponse response(request);
+//    response.addHeader("Connection", "close");
+    return sendTemplate(request, "text/javascript", map_js);
+  });
+
+  // websocket endpoint
+  // a websocket echo server
+  //  npm install -g wscat
+  //  wscat -c ws://psychic.local/ws
+  websocketHandler.onOpen([](PsychicWebSocketClient* client) {
+    Serial.printf("[socket] connection #%u connected from %s\n", client->socket(), client->remoteIP().toString().c_str());
+    WSopenClients++;
+    client->sendMessage("Hello!"); });
+  websocketHandler.onFrame([](PsychicWebSocketRequest* request, httpd_ws_frame_t* frame) {
+    Serial.printf("[socket] #%d sent: %s\n", request->client()->socket(), (char *)frame->payload);
+
+    // this is a geolocation coord message from the map page (no other messages come from client)
+    // NOT null terminated!  Construct NMEA sentence and add to nmea queue
+    if (config.getUInt("GPS") == GPS_WEB) {
+      JsonDocument doc;
+      DeserializationError error = deserializeJson(doc, frame->payload, frame->len);
+      if (!error) {
+        if (   doc["longitude"].is<JsonVariant>()
+            && doc["latitude"].is<JsonVariant>()
+            && doc["speed"].is<JsonVariant>()
+            && doc["heading"].is<JsonVariant>()
+            && doc["date"].is<JsonVariant>()
+            && doc["time"].is<JsonVariant>()
+          ) {
+          // use xQueue as we are not running in same task as main loop (which broadcasts all NMEA sentences)
+          char nmeaSentence[NMEA_MAX_SENTENCE_LEN + 1] = {0}; 
+          int bufLen = snprintf(nmeaSentence, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%s,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%s,,,A*00\r\n",
+            (const char *)doc["time"], 
+            abs((float)doc["latitude"]),
+            doc["latitude"] >= 0 ? 'N' : 'S',
+            abs((float)doc["longitude"]),
+            doc["longitude"] >= 0 ? 'E' : 'W',
+            (float)doc["speed"],
+            (float)doc["heading"],
+            (const char *)doc["date"]
+            // + mag variation + direction
+          );
+          if (bufLen >= NMEA_MAX_SENTENCE_LEN) 
+            return ESP_OK; // sentence was too long  - truncated so bail
+          // checksum the sentence
+          uint8_t crc = 'G' ^ 'P' ^ 'R' ^ 'M' ^ 'C' ^ ',';
+          for (int i = 7; i < bufLen - 5; i++) // stop before * chr
+            crc ^= nmeaSentence[i];
+          nmeaSentence[bufLen - 4] = nmea_hex[crc >> 4]; // add hex crc to sentence
+          nmeaSentence[bufLen - 3] = nmea_hex[crc & 0x0f];
+
+          // add $GPRMC sentence to queue
+          if (xQueueSend(nmeaSentences, nmeaSentence, 0) != pdTRUE)
+            Serial.println("Geo NMEA sentence queue full");
+        }
+      }
+    }
+    //send a throttle message if we're full
+    if (!uxQueueSpacesAvailable(nmeaSentences))
+      return request->reply("NMEA sentence queue full");
+    return ESP_OK; 
+  });
+  websocketHandler.onClose([](PsychicWebSocketClient* client) 
+    { 
+      Serial.printf("[socket] connection #%u closed from %s\n", client->socket(), client->remoteIP().toString().c_str());
+      WSopenClients--; 
+    }
+  );
+  
+  // websocket handler
+  webServer.on("/ws", &websocketHandler);
+
+  // only start servers AFTER all endpoint handlers defined!
+  if (webServer.begin()) {
+    if (config.getBool("DEBUG"))
+      Serial.printf("  HTTP server started on network %s at http://%s/map port 443\n\n", config.getString("aSSID").c_str(), WiFi.softAPIP().toString().c_str());
+  }
+
+  TCPserver.begin(config.getUInt("NMEA_PORT")); // start the TCP server
+}
+
+void webServersStop()
+{
+  webServer.end();
+  TCPserver.end();          // stop TCP server
+  UDPserver.close();      // stop UDP server
+}
+
+void WSsend(const char * message) {
+  if (WSopenClients)
+    websocketHandler.sendAll(message); // to any connected clients
+}
+
+void UDPsend(const char* sentence) {
+  // UDP only broadcasts on one network at a time. TCPIP_ADAPTER_IF__MAX should broadcast on all (undocumented) but 
+  // doesn't so we do them separately.
+  UDPserver.broadcastTo(sentence, config.getUInt("NMEA_PORT"), TCPIP_ADAPTER_IF_AP); // broadcast on AP first
+  if (WiFi.status() == WL_CONNECTED)
+    UDPserver.broadcastTo(sentence, config.getUInt("NMEA_PORT"), TCPIP_ADAPTER_IF_STA); // broadcast on STA network if connected
+}
+
+void TCPsend(const char * message) {
+  // works on both local and Access point networks
+  if (TCPclient && TCPclient.connected()) {
+    TCPclient.print(message);
+  } else
+    TCPclient = TCPserver.available(); // get any new TCP client connection
+}
+
