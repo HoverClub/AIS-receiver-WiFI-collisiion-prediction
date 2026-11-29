@@ -83,8 +83,8 @@ void serial_cmd_check() {
 
       } else if (isDigit(lastCmdChr)) {
         uint8_t pre = (uint8_t)lastCmdChr - '0';
-        if (pre > 0 && pre < 7) {
-          config.putUInt("PREAMBLE", pre * 4); // convert to 4/8/12/16/20/24
+        if (pre > 0 && pre < 6) {
+          config.putUInt("PREAMBLE", pre * 4); // convert to 4/8/12/16/20
           ph_preamble = pre * 4; // make copy for int handler
           ph_setup_sync();
           Serial.printf("Preamble detection bit count set to %i\n", config.getUInt("PREAMBLE"));

@@ -95,21 +95,21 @@ enum hop_modes {
   const int SEL0_PIN = GPIO_NUM_21;       // blu nSEL active low enablea radio0 on SPI bus
   const int SEL1_PIN = GPIO_NUM_19;        // nSEL active low enables radio1 on SPI bus
   const int SDO_PIN = GPIO_NUM_18;        // ylw MISO (master in slave out)
-  const int SDI_PIN = GPIO_NUM_18;        // grn MOSI (master out slave in)
-  const int SCLK_PIN = GPIO_NUM_5;       // ora SCK (serial clock)
+  const int SDI_PIN = GPIO_NUM_5;        // grn MOSI (master out slave in)
+  const int SCLK_PIN = GPIO_NUM_17;       // ora SCK (serial clock)
   
   // Radio shutdown pin - active high to shutdown both radios, low to enable
   const int SDN_PIN = 17;        // wh radio SDN (shutdown if hi - always low!)
   
   // defined in Radio config file - RF_GPIO_PIN_CFG
-  const gpio_num_t CLOCK0_PIN = GPIO_NUM_17;  // grey: radio0 GPIO0 - data clk
-  const gpio_num_t DATA0_PIN = GPIO_NUM_16;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
-  const gpio_num_t CLOCK1_PIN = GPIO_NUM_15;  // radio1 GPIO0 - data clk
-  const gpio_num_t DATA1_PIN = GPIO_NUM_13;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK0_PIN = GPIO_NUM_16;  // grey: radio0 GPIO0 - data clk
+  const gpio_num_t DATA0_PIN = GPIO_NUM_15;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK1_PIN = GPIO_NUM_13;  // radio1 GPIO0 - data clk
+  const gpio_num_t DATA1_PIN = GPIO_NUM_12;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
 
   // NMEA serial input port Serial1
   #define SERIAL1_TXPIN 0    // not connected/used must be low to enter flash mode on esp32
-  #define SERIAL1_RXPIN 12   // used to recv NMEA GPS data 
+  #define SERIAL1_RXPIN 14   // used to recv NMEA GPS data 
 
   //  NMEA2000CAN bus
   //#define ESP32_CAN_TX_PIN GPIO_NUM_14
@@ -199,21 +199,21 @@ enum hop_modes {
   const int SEL0_PIN = GPIO_NUM_21;       // blu nSEL active low enablea radio0 on SPI bus
   const int SEL1_PIN = GPIO_NUM_19;        // nSEL active low enables radio1 on SPI bus
   const int SDO_PIN = GPIO_NUM_18;        // ylw MISO (master in slave out)
-  const int SDI_PIN = GPIO_NUM_18;        // grn MOSI (master out slave in)
-  const int SCLK_PIN = GPIO_NUM_5;       // ora SCK (serial clock)
+  const int SDI_PIN = GPIO_NUM_5;        // grn MOSI (master out slave in)
+  const int SCLK_PIN = GPIO_NUM_17;       // ora SCK (serial clock)
   
   // Radio shutdown pin - active high to shutdown both radios, low to enable
   const int SDN_PIN = 17;        // wh radio SDN (shutdown if hi - always low!)
   
   // defined in Radio config file - RF_GPIO_PIN_CFG
-  const gpio_num_t CLOCK0_PIN = GPIO_NUM_17;  // grey: radio0 GPIO0 - data clk
-  const gpio_num_t DATA0_PIN = GPIO_NUM_16;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
-  const gpio_num_t CLOCK1_PIN = GPIO_NUM_15;  // radio1 GPIO0 - data clk
-  const gpio_num_t DATA1_PIN = GPIO_NUM_13;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK0_PIN = GPIO_NUM_16;  // grey: radio0 GPIO0 - data clk
+  const gpio_num_t DATA0_PIN = GPIO_NUM_15;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK1_PIN = GPIO_NUM_13;  // radio1 GPIO0 - data clk
+  const gpio_num_t DATA1_PIN = GPIO_NUM_12;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
 
   // NMEA serial input port Serial1
   #define SERIAL1_TXPIN 0    // not connected/used must be low to enter flash mode on esp32
-  #define SERIAL1_RXPIN 12   // used to recv NMEA GPS data 
+  #define SERIAL1_RXPIN 14   // used to recv NMEA GPS data 
 
   // NMEA2000 CAN bus
   //#define ESP32_CAN_TX_PIN GPIO_NUM_14

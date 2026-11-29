@@ -507,7 +507,7 @@ void nmea_sendJsonData() {
 void nmea_sendSentences() {
   static uint32_t queueTimer = millis();
 
-  if (uxQueueMessagesWaiting(nmeaSentences) >= (MAX_NMEA_QUEUE_LEN / 2) || (queueTimer - millis() > NMEA_QUEUE_DELAY)) {
+  if (uxQueueMessagesWaiting(nmeaSentences) >= (MAX_NMEA_QUEUE_LEN / 2) || (millis() - queueTimer > NMEA_QUEUE_DELAY)) {
     queueTimer = millis();
     char sentences[(NMEA_MAX_SENTENCE_LEN * MAX_NMEA_QUEUE_LEN) + 1] = {0}; // max. size of buffer for max sixe NMEA sentences
     uint16_t idx = 0;
