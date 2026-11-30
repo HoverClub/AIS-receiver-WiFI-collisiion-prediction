@@ -36,7 +36,7 @@ void printConfig() {
   if (!got2ndRadio) Serial.printf("  Single recvr channel mode: %c\n", config.getUInt("HOP") != HOP_AUTO ? (config.getUInt("HOP") + 'A') : 'X');
   Serial.printf("  Collision Map size (Nm) : %i\n", config.getUInt("MAPSIZE"));
   Serial.printf("  CPA Closest Point of Approach warning distance (nautical miles) : %.1f\n", config.getFloat("CPA"));
-  Serial.printf("  GPS mode : %s\n", config.getUInt("GPS") == 0 ? "disabled" : config.getFloat("GPS") == 1 ? "Onboard" : "Browser");
+  Serial.printf("  GPS mode : %s\n", config.getUInt("GPS") == 0 ? "disabled" : config.getUInt("GPS") == 1 ? "Onboard" : "Browser");
   Serial.printf("  Debug mode: %s\n", config.getBool("DEBUG") ? "ON" : "OFF");
   Serial.printf("  Simulation mode: %s\n", config.getBool("TEST") ? "ON" :"OFF");
 }

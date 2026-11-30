@@ -77,16 +77,10 @@
  *    https://gpsd.gitlab.io/gpsd/AIVDM.html#_types_1_2_and_3_position_report_class_a
  * 
  *
- * A version:
- * RAM:   [==        ]  15.9% (used 52028 bytes from 327680 bytes)
- * Flash: [===       ]  33.3% (used 1046545 bytes from 3145728 bytes) 
- * B version:
- * RAM:   [==        ]  15.8% (used 51676 bytes from 327680 bytes)
- * Flash: [===       ]  32.9% (used 1035513 bytes from 3145728 bytes)
- * C version:
- * RAM:   [==        ]  15.8% (used 51756 bytes from 327680 bytes)
- * Flash: [===       ]  33.0% (used 1036749 bytes from 3145728 bytes)
-
+ * D1mini
+ * RAM:   [==        ]  15.8% (used 51884 bytes from 327680 bytes)
+ * Flash: [===       ]  33.0% (used 1037169 bytes from 3145728 bytes)
+ *  
  * ESP32-S2
  * RAM:   [==        ]  17.9% (used 58704 bytes from 327680 bytes)
  * Flash: [===       ]  31.8% (used 999246 bytes from 3145728 bytes)
@@ -172,11 +166,6 @@ extern volatile uint8_t ph_preamble;
 extern TinyGPSPlus gps;
 extern QueueHandle_t nmeaSentences;
 
-#if defined(BOOT_DIAGNOSTICS)
-  #define BOOT_LOG(message) Serial.printf("[boot] %s\n", message)
-#else
-  #define BOOT_LOG(message)
-#endif
 
 void restart()
 {
@@ -188,7 +177,7 @@ void restart()
 }
 
 #define prefix "\nFATAL ERROR - "
-void fatal_error(char *err)
+void fatal_error(const char *err)
 {
   String ferr = prefix + String(err);
   String json = "{\"status\":\"" + ferr + "\"}\n";
@@ -216,6 +205,9 @@ static void syncRuntimeConfig()
 
 static void initWiFi()
 {
+  if (!(nmeaSentences = xQueueCreate(MAX_NMEA_QUEUE_LEN, NMEA_MAX_SENTENCE_LEN + 1)))  // queue for NMEA 
+    fatal_error("Unable to create NMEA sentence queue"); // bail...
+  
   errStr = ""; // remove any web errors after a restart!
   WiFi.setHostname("AISWIFI");
   WiFi.mode(WIFI_MODE_APSTA);
@@ -272,8 +264,8 @@ static void initWiFi()
 
 void setup() {
   Serial.begin(115200); // setup UART for default baud rate (NMEA & debug messages)
-  while(!Serial);  //wait for a serial connection being fully established
-  BOOT_LOG("serial ready");
+  uint32_t serialTimer = millis();
+  while (!Serial && (millis() - serialTimer) < 2000);  //wait for 2secs for a serial connection being fully established
   delay(2000);
 
   // default log level is set in platformio.ini to 4 - DEBUG for both release and debug builds.
@@ -282,30 +274,20 @@ void setup() {
   // CORE_DEBUG_LEVEL in platformio.ini over-rides any in-code log assignment!
   // esp_log_level_set("*", ESP_LOG_NONE); // turn off until setup completed 
 
-  BOOT_LOG("config begin");
   config_begin(); // start Preferences , load config info, setup serial baud & print config 
-  BOOT_LOG("config ready");
   syncRuntimeConfig();
 
-  BOOT_LOG("NMEA init");
   nmea_init(); // setup NMEA input/output
-  BOOT_LOG("NMEA ready");
 
   // configure LED and turn it off, we'll use it for error and other stuff
   LED_OFF;
   gpio_set_direction(LED, GPIO_MODE_OUTPUT);
 
-  BOOT_LOG("Wi-Fi init");
   initWiFi();
-  BOOT_LOG("Wi-Fi ready");
   
-  BOOT_LOG("web server start");
   webServersStart();
-  BOOT_LOG("web server ready");
 
-  BOOT_LOG("packet handler setup");
   ph_setup();
-  BOOT_LOG("packet handler ready");
 
   if (config.getBool("TEST")) { // in test mode we don't use the radio, but simulate it
     radio_shutdown(); // put radios into shutdown to avoid damage when writing to radio DATA_PIN
@@ -314,20 +296,14 @@ void setup() {
     pinMode(DATA0_PIN, OUTPUT);
   } else {
     // setup radio
-    BOOT_LOG("radio setup");
     radio_setup(); // setup both radios - detects 2nd radio
-    BOOT_LOG("radio ready");
   }
 
-  BOOT_LOG("stats setup");
   stats_setup();   // stats for msgs recd per minute
 
-  BOOT_LOG("radio receive start");
   ph_start(0);      // start packet receiving
   if (got2ndRadio) 
     ph_start(1);    // start packet receiving on 2nd radio1 if present
-  BOOT_LOG("setup complete");
-
 
 }
 

@@ -47,9 +47,9 @@ void serial_cmd_check() {
   '1-5' - Select # of preamble bits required for frame detection.
             1 = 4 bits
             2 = 8 bits
-            3 = 16bits
-            4 = 20 bits
-            5 = 24 bits (not advised!)
+            3 = 12 bits
+            4 = 16 bits
+            5 = 20 bits
   'A/B/X' - Single receiver fixed channel mode on A or B (X = auto hop).
   'F'   - Reset settings back to factory defaults.
   'P'   - Show message packets reception rate (packets per minute) for each channel

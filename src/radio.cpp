@@ -64,7 +64,7 @@ union radio_buffer_u radio_buffer;
 
 static bool radio_send_command(uint8_t radio, uint8_t cmd, const uint8_t *send_buffer = nullptr, uint8_t send_length = 0, uint8_t response_length = 0);
 
-extern void fatal_error(char * err);
+extern void fatal_error(const char * err);
 bool got2ndRadio = false;
 
 extern Preferences config;

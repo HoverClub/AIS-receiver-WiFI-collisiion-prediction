@@ -98,7 +98,6 @@ const char* getType(uint8_t t) {
   else if (t == 30) return "Fishing";
   else if (t < 33) return "Towing";
   else if (t == 33) return "Dredging";
-  else if (t == 33) return "Passenger";
   else if (t == 34) return "Diving";
   else if (t == 35) return "Military";
   else if (t == 36) return "Sailing";
@@ -120,6 +119,34 @@ const char* getType(uint8_t t) {
   else if (t < 95) return "Hazardous";
   else return "Other";
 };
+
+String jsonEscape(const char *value) {
+  String escaped = "\"";
+  if (value != nullptr) {
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(value); *p != 0; p++) {
+      switch (*p) {
+        case '"': escaped += "\\\""; break;
+        case '\\': escaped += "\\\\"; break;
+        case '\b': escaped += "\\b"; break;
+        case '\f': escaped += "\\f"; break;
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
+        default:
+          if (*p < 0x20) {
+            escaped += "\\u00";
+            escaped += nmea_hex[*p >> 4];
+            escaped += nmea_hex[*p & 0x0f];
+          } else {
+            escaped += static_cast<char>(*p);
+          }
+          break;
+      }
+    }
+  }
+  escaped += "\"";
+  return escaped;
+}
 
 //=================================================
   
@@ -262,7 +289,7 @@ void nmea_input() {
  */
 void nmea_process_packet(uint8_t radio, uint16_t packet_bitsize, String &json, uint8_t &vesselCount) {
 
-  if (packet_bitsize > PKT_OVERHEAD && packet_bitsize < (MAX_AIS_DATA_BITS + PKT_OVERHEAD))	{ // check for empty packet (has channel, crc & bitsize)
+  if (packet_bitsize > PKT_OVERHEAD && packet_bitsize <= (MAX_AIS_DATA_BITS + PKT_OVERHEAD))	{ // check for empty packet (has channel, crc & bitsize)
 
     // calculate number of fragments, NMEA allows 82 characters per sentence
     //			-> max 60 6-bit characters payload
@@ -348,21 +375,21 @@ void nmea_process_packet(uint8_t radio, uint16_t packet_bitsize, String &json, u
         json += "{\"mmsi\":" + String(ais.get_mmsi());
         vesselCount++;
         if (msgType == 5) {
-          if (ais.get_shipname() != nullptr) json += ",\"nme\":\"" + String(ais.get_shipname()) + "\"";
-          if (ais.get_callsign() != nullptr) json += ",\"call\":\"" + String(ais.get_callsign()) + "\"";
+          if (ais.get_shipname() != nullptr) json += ",\"nme\":" + jsonEscape(ais.get_shipname());
+          if (ais.get_callsign() != nullptr) json += ",\"call\":" + jsonEscape(ais.get_callsign());
           if (ais.get_shiptype()) json += ",\"type\":\"" + String(getType(ais.get_shiptype())) + "\"";
           if (ais.get_to_bow()) json += ",\"bow\":" + String((int)ais.get_to_bow());
           if (ais.get_to_stern()) json += ",\"stern\":" + String((int)ais.get_to_stern());
           if (ais.get_to_starboard()) json += ",\"stbd\":" + String((int)ais.get_to_starboard());
           if (ais.get_to_port()) json += ",\"port\":" + String((int)ais.get_to_port());
-          if (ais.get_destination()) json += ",\"dst\":\"" + String(ais.get_destination()) + "\"";
+          if (ais.get_destination()) json += ",\"dst\":" + jsonEscape(ais.get_destination());
           if (ais.get_draught()) json += ",\"dft\":" + String((int)ais.get_draught() / 10.0, 1);
         } else { // 1..3
-          if (ais.get_latitude() != 91) json+= ",\"lat\":" + String((double)ais.get_latitude() / 600000.0, 4);   // convert from raw AIS units (1/600000 degrees) to decimal degrees
-          if (ais.get_longitude() != 91) json+= ",\"lng\":" + String(ais.get_longitude() / 600000.0, 4); 
+          if (ais.get_latitude() != 0x3412140) json+= ",\"lat\":" + String((double)ais.get_latitude() / 600000.0, 4);   // convert from raw AIS units (1/600000 degrees) to decimal degrees
+          if (ais.get_longitude() != 0x6791AC0) json+= ",\"lng\":" + String(ais.get_longitude() / 600000.0, 4); 
           if (ais.get_COG() != 3600) json += ",\"cog\":" + String(ais.get_COG() / 10.0, 1);
           if (ais.get_SOG() != 1023) json += ",\"sog\":" + String(ais.get_SOG() / 10.0, 1);
-          if (ais.get_rot() >= 0) json += ",\"trn\":\"" + String(getTurn((int)ais.get_rot())) + "\"";
+          if (ais.get_rot() != -128) json += ",\"trn\":\"" + String(getTurn((int)ais.get_rot())) + "\"";
           if (ais.get_navStatus() < 16) json += ",\"nav\":\"" + String(navStat[(int)ais.get_navStatus() & 0x0f]) + "\"";
         }
         json += "}";

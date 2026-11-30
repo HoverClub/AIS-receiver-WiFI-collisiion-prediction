@@ -434,6 +434,7 @@ int16_t ph_get_radio_dbm(uint8_t radio) {
 }
 
 void ph_update_dbm() {
+  if (config.getBool("TEST")) return;
   static uint32_t dbmTimer = millis();
   if ((millis() - dbmTimer) > DBM_CHECK_TIME) {
     dbmTimer = millis();

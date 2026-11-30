@@ -26,12 +26,14 @@ extern bool got2ndRadio;
 
 PsychicHttpServer webServer(80); // for config page & and link'ed files
 PsychicWebSocketHandler websocketHandler; // for map page
-uint8_t WSopenClients = 0;
-QueueHandle_t nmeaSentences = xQueueCreate(MAX_NMEA_QUEUE_LEN, NMEA_MAX_SENTENCE_LEN + 1);  // queue for NMEA sentences (AIS & GPS).  +1 for null terminator.  Each sentence is a complete NMEA sentence with checksum, CRLF and null termination .  Sentences are sent to UDP, TCP, Serial and terminal (NOT to map!). Size is less than min network packet (1200bytes)
+int8_t WSopenClients = 0;
+QueueHandle_t nmeaSentences;  // queue for NMEA sentences (AIS & GPS).  +1 for null terminator.  Each sentence is a complete NMEA sentence with checksum, CRLF and null termination .  Sentences are sent to UDP, TCP, Serial and terminal (NOT to map!). Size is less than min network packet (1200bytes)
 
 AsyncUDP UDPserver; // UDP server
 WiFiServer TCPserver; // TCP server
-WiFiClient TCPclient;  // TCP client
+// handle up to 4 clients (ESP32 resource limited)
+static constexpr size_t TCP_MAX_CLIENTS = 4;
+static WiFiClient TCPclients[TCP_MAX_CLIENTS];
 
 // called by web server index.html template to fill variables in page template with current settings
 String processor(const String &var)
@@ -118,9 +120,6 @@ static esp_err_t sendTemplate(PsychicRequest *request, const char *contentType, 
 
 static esp_err_t updateConfig(PsychicRequest *request, PsychicResponse *)
 {
-  if (request->host().indexOf(WiFi.softAPIP().toString()) == -1)
-    return request->response()->send(200, "text/html", no_access_html);
-
   errStr = "";
   request->loadParams();
   bool tempTest = request->hasParam("TEST", true);
@@ -178,7 +177,7 @@ static esp_err_t updateConfig(PsychicRequest *request, PsychicResponse *)
         errStr = "Invalid GPS source specified";
     } else if (name == "PREAMBLE") {
       uint32_t preamble = value.toInt();
-      if (preamble == 4 || preamble == 8 || preamble == 12 || preamble == 16 || preamble == 20 || preamble == 24) {
+      if (preamble == 4 || preamble == 8 || preamble == 12 || preamble == 16 || preamble == 20) {
         config.putUInt("PREAMBLE", preamble);
         ph_preamble = preamble;
         ph_setup_sync();
@@ -272,9 +271,11 @@ void webServersStart()
   websocketHandler.onOpen([](PsychicWebSocketClient* client) {
     Serial.printf("[socket] connection #%u connected from %s\n", client->socket(), client->remoteIP().toString().c_str());
     WSopenClients++;
+    if (WSopenClients < 0) WSopenClients = INT8_MAX;
+
     client->sendMessage("Hello!"); });
   websocketHandler.onFrame([](PsychicWebSocketRequest* request, httpd_ws_frame_t* frame) {
-    Serial.printf("[socket] #%d sent: %s\n", request->client()->socket(), (char *)frame->payload);
+    Serial.printf("[socket] #%d sent: %.*s\n", request->client()->socket(), frame->len, (char *)frame->payload);
 
     // this is a geolocation coord message from the map page (no other messages come from client)
     // NOT null terminated!  Construct NMEA sentence and add to nmea queue
@@ -291,19 +292,19 @@ void webServersStart()
           ) {
           // use xQueue as we are not running in same task as main loop (which broadcasts all NMEA sentences)
           char nmeaSentence[NMEA_MAX_SENTENCE_LEN + 1] = {0}; 
-          int bufLen = snprintf(nmeaSentence, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%s,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%s,,,A*00\r\n",
-            (const char *)doc["time"], 
+          int bufLen = snprintf(nmeaSentence, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%.*s,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%.*s,,,A*00\r\n",
+            10, (const char *)doc["time"], 
             abs((float)doc["latitude"]),
             doc["latitude"] >= 0 ? 'N' : 'S',
             abs((float)doc["longitude"]),
             doc["longitude"] >= 0 ? 'E' : 'W',
             (float)doc["speed"],
             (float)doc["heading"],
-            (const char *)doc["date"]
+            6, (const char *)doc["date"]
             // + mag variation + direction
           );
-          if (bufLen >= NMEA_MAX_SENTENCE_LEN) 
-            return ESP_OK; // sentence was too long  - truncated so bail
+          if (bufLen < 25 || bufLen >= NMEA_MAX_SENTENCE_LEN) 
+            return ESP_OK; // sentence too long or didn't parse so bail
           // checksum the sentence
           uint8_t crc = 'G' ^ 'P' ^ 'R' ^ 'M' ^ 'C' ^ ',';
           for (int i = 7; i < bufLen - 5; i++) // stop before * chr
@@ -326,6 +327,8 @@ void webServersStart()
     { 
       Serial.printf("[socket] connection #%u closed from %s\n", client->socket(), client->remoteIP().toString().c_str());
       WSopenClients--; 
+      if (WSopenClients < 0) WSopenClients = 0;
+
     }
   );
   
@@ -361,11 +364,28 @@ void UDPsend(const char* sentence) {
     UDPserver.broadcastTo(sentence, config.getUInt("NMEA_PORT"), TCPIP_ADAPTER_IF_STA); // broadcast on STA network if connected
 }
 
-void TCPsend(const char * message) {
-  // works on both local and Access point networks
-  if (TCPclient && TCPclient.connected()) {
-    TCPclient.print(message);
-  } else
-    TCPclient = TCPserver.available(); // get any new TCP client connection
+void TCPsend(const char *message) {
+  while (TCPserver.hasClient()) {
+    WiFiClient newClient = TCPserver.accept();
+
+    bool accepted = false;
+    for (WiFiClient &client : TCPclients) {
+      if (!client || !client.connected()) {
+        client = newClient;
+        accepted = true;
+        break;
+      }
+    }
+
+    if (!accepted)
+      newClient.stop();
+  }
+
+  for (WiFiClient &client : TCPclients) {
+    if (client && client.connected())
+      client.print(message);
+    else if (client)
+      client.stop();
+  }
 }
 

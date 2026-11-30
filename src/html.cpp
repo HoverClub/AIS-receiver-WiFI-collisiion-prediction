@@ -177,7 +177,6 @@ const char index_html[] = R"rawliteral(
 								<option value="12" %P12%>12</option>
 								<option value="16" %P16%>16</option>
 								<option value="20" %P20%>20</option>
-								<option value="24" %P24%>24</option>
 							</select>
             </div>
 						<div class="info-box">
