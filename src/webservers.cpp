@@ -4,6 +4,8 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
+#include "ESPmDNS.h"
 #include <PsychicHttp.h>
 #include "AsyncUDP.h"
 #include <ArduinoJson.h>
@@ -14,7 +16,6 @@
 #include "webservers.h"
 
 extern Preferences config;
-extern String errStr;
 extern String processor(const String &var);
 extern bool flagRestart;
 extern volatile uint8_t ph_hop;
@@ -23,10 +24,12 @@ extern volatile bool ph_debug;
 extern volatile uint8_t ph_preamble;
 extern void ph_setup_sync();
 extern bool got2ndRadio;
+extern void fatal_error(const char * err);
+extern void printNetInfo();
 
 PsychicHttpServer webServer(80); // for config page & and link'ed files
 PsychicWebSocketHandler websocketHandler; // for map page
-int8_t WSopenClients = 0;
+int16_t WSopenClients = 0;
 QueueHandle_t nmeaSentences;  // queue for NMEA sentences (AIS & GPS).  +1 for null terminator.  Each sentence is a complete NMEA sentence with checksum, CRLF and null termination .  Sentences are sent to UDP, TCP, Serial and terminal (NOT to map!). Size is less than min network packet (1200bytes)
 
 AsyncUDP UDPserver; // UDP server
@@ -34,6 +37,9 @@ WiFiServer TCPserver; // TCP server
 // handle up to 4 clients (ESP32 resource limited)
 static constexpr size_t TCP_MAX_CLIENTS = 4;
 static WiFiClient TCPclients[TCP_MAX_CLIENTS];
+
+String errStr = ""; // error string from web page POST
+
 
 // called by web server index.html template to fill variables in page template with current settings
 String processor(const String &var)
@@ -134,13 +140,13 @@ static esp_err_t updateConfig(PsychicRequest *request, PsychicResponse *)
     String name = field;
     String value = param->value();
     if (name == "nSSID" || name == "aSSID") {
-      if (value.length() < MAX_SSID_LEN) {
+      if (value.length() <= MAX_SSID_LEN && value.length() >= MIN_SSID_LEN) {
         config.putString(name.c_str(), value);
         flagRestart = true;
       } else
         errStr = name == "nSSID" ? "Network SSID too long" : "Access point SSID too long";
     } else if (name == "nPASSW" || name == "aPASSW") {
-      if (value.length() < MAX_PASSW_LEN) {
+      if (value.length() <= MAX_PASSW_LEN) {
         config.putString(name.c_str(), value);
         flagRestart = true;
       } else
@@ -240,9 +246,65 @@ static esp_err_t updateMapSettings(PsychicRequest *request, PsychicResponse *)
   return request->response()->send(200, "text/plain", "OK");
 }
 
-void webServersStart()
+void webServers_setup()
 {
-  // HTTP (non-SSL) server endpoints
+  if (!(nmeaSentences = xQueueCreate(MAX_NMEA_QUEUE_LEN, NMEA_MAX_SENTENCE_LEN + 1)))  // queue for NMEA sentences 
+    fatal_error("Unable to create NMEA sentence queue"); // bail...
+  
+  errStr = ""; // remove any web errors after a restart!
+  
+  // setup WiFi
+  WiFi.setHostname("AISWIFI");
+  WiFi.mode(WIFI_MODE_APSTA);
+  IPAddress apIp = IPAddress(config.getUInt("aIP"));
+  IPAddress apSubnet = IPAddress(config.getUInt("aSUBNET"));
+  WiFi.softAPConfig(apIp, apIp, apSubnet);
+  WiFi.softAP(config.getString("aSSID").c_str(), config.getString("aPASSW").c_str());
+  // https://github.com/wellenvogel/esp32-nmea2000/commit/e2fdaf630f8249b5f030cf073750a322eec9dc40
+  esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20); // limit AP bandwidth to 20MHz to avoid UDP packet loss on broadcast
+  esp_wifi_set_ps(WIFI_PS_NONE); // disable power saving mode for AP & STA - otherwise we get dropped packets on the UDP broadcast!
+  if (config.getBool("DEBUG"))
+    Serial.printf("\n==================\nAIS v%s Startup\n==================\n\nActivating WiFi :\n  Access point %s started.\n", VERSION, config.getString("aSSID").c_str());
+
+  // connect to users network if specified & avail.
+  uint8_t timeout = 0; // default no network
+  if (strlen(config.getString("nSSID").c_str())) {
+    if (config.getBool("DEBUG"))
+      Serial.printf("  Connecting to local network %s", config.getString("nSSID").c_str());
+    timeout = NETWORK_TIMEOUT; // allow 5 seconds to connect to the local network
+    WiFi.begin(config.getString("nSSID").c_str(), config.getString("nPASSW").c_str());
+    while (timeout && WiFi.status() != WL_CONNECTED) {
+      delay(250);
+      if (config.getBool("DEBUG"))
+        Serial.print(".");
+      timeout--;
+    }
+    if (timeout) {
+      if (config.getBool("DEBUG"))
+        Serial.printf(" : IP is https://%s\n", WiFi.localIP().toString().c_str());
+    } else {
+      WiFi.disconnect();       // disconnect if we were unable to connect to the network
+      WiFi.mode(WIFI_MODE_AP); // switch to Access Point mode only
+      if (config.getBool("DEBUG"))
+        Serial.print(" : unable to connect to local network, only Access Point AISWIFI available.\n");
+    }
+  }
+
+  // Start mDNS
+  if (WiFi.status() == WL_CONNECTED) {
+      if (!MDNS.begin(DNS_NAME))
+      Serial.println("  Error setting up mDNS responder!");
+    else {
+      MDNS.addService("http", "tcp", 80);
+      MDNS.addService("https", "tcp", 443);
+      Serial.printf("  mDNS responder started. Access device at https://%s.local\n", DNS_NAME);
+    }
+  }
+
+  if (config.getBool("DEBUG"))
+    printNetInfo();
+
+    // HTTP (non-SSL) server endpoints
   webServer.on("/style.css", HTTP_GET, [](PsychicRequest *request, PsychicResponse *) {
     return request->response()->send(200, "text/css", style_css);
   });
@@ -281,42 +343,68 @@ void webServersStart()
     // NOT null terminated!  Construct NMEA sentence and add to nmea queue
     if (config.getUInt("GPS") == GPS_WEB) {
       JsonDocument doc;
-      DeserializationError error = deserializeJson(doc, frame->payload, frame->len);
-      if (!error) {
-        if (   doc["longitude"].is<JsonVariant>()
-            && doc["latitude"].is<JsonVariant>()
-            && doc["speed"].is<JsonVariant>()
-            && doc["heading"].is<JsonVariant>()
-            && doc["date"].is<JsonVariant>()
-            && doc["time"].is<JsonVariant>()
-          ) {
-          // use xQueue as we are not running in same task as main loop (which broadcasts all NMEA sentences)
-          char nmeaSentence[NMEA_MAX_SENTENCE_LEN + 1] = {0}; 
-          int bufLen = snprintf(nmeaSentence, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%.*s,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%.*s,,,A*00\r\n",
-            10, (const char *)doc["time"], 
-            abs((float)doc["latitude"]),
-            doc["latitude"] >= 0 ? 'N' : 'S',
-            abs((float)doc["longitude"]),
-            doc["longitude"] >= 0 ? 'E' : 'W',
-            (float)doc["speed"],
-            (float)doc["heading"],
-            6, (const char *)doc["date"]
-            // + mag variation + direction
-          );
-          if (bufLen < 25 || bufLen >= NMEA_MAX_SENTENCE_LEN) 
-            return ESP_OK; // sentence too long or didn't parse so bail
-          // checksum the sentence
-          uint8_t crc = 'G' ^ 'P' ^ 'R' ^ 'M' ^ 'C' ^ ',';
-          for (int i = 7; i < bufLen - 5; i++) // stop before * chr
-            crc ^= nmeaSentence[i];
-          nmeaSentence[bufLen - 4] = nmea_hex[crc >> 4]; // add hex crc to sentence
-          nmeaSentence[bufLen - 3] = nmea_hex[crc & 0x0f];
+      DeserializationError error =
+          deserializeJson(doc, frame->payload, frame->len);
 
-          // add $GPRMC sentence to queue
-          if (xQueueSend(nmeaSentences, nmeaSentence, 0) != pdTRUE)
-            Serial.println("Geo NMEA sentence queue full");
-        }
-      }
+      if (error)
+        return ESP_OK;
+
+      JsonVariantConst longitude = doc["longitude"];
+      JsonVariantConst latitude = doc["latitude"];
+      JsonVariantConst speed = doc["speed"];
+      JsonVariantConst heading = doc["heading"];
+      JsonVariantConst date = doc["date"];
+      JsonVariantConst time = doc["time"];
+
+      if (!longitude.is<float>() ||
+          !latitude.is<float>() ||
+          !speed.is<float>() ||
+          !heading.is<float>() ||
+          !date.is<const char *>() ||
+          !time.is<const char *>())
+        return ESP_OK;
+
+      float latitudeValue = latitude.as<float>();
+      float longitudeValue = longitude.as<float>();
+      float speedValue = speed.as<float>();
+      float headingValue = heading.as<float>();
+
+      if (!isfinite(latitudeValue) || latitudeValue < -90.0f || latitudeValue > 90.0f ||
+          !isfinite(longitudeValue) || longitudeValue < -180.0f || longitudeValue > 180.0f ||
+          !isfinite(speedValue) || speedValue < 0.0f ||
+          !isfinite(headingValue) || headingValue < 0.0f || headingValue >= 360.0f)
+        return ESP_OK;
+
+      const char *timeValue = time.as<const char *>();
+      const char *dateValue = date.as<const char *>();
+
+      if (strlen(timeValue) < 9 || strlen(timeValue) > 12 ||
+          strlen(dateValue) != 6)
+        return ESP_OK;
+      // use xQueue as we are not running in same task as main loop (which broadcasts NMEA sentences)
+      char nmeaSentence[NMEA_MAX_SENTENCE_LEN + 1] = {0}; 
+      int bufLen = snprintf(nmeaSentence, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%.*s,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%.*s,,,A*00\r\n",
+        10, (const char *)doc["time"], 
+        abs((float)doc["latitude"]),
+        doc["latitude"] >= 0 ? 'N' : 'S',
+        abs((float)doc["longitude"]),
+        doc["longitude"] >= 0 ? 'E' : 'W',
+        (float)doc["speed"],
+        (float)doc["heading"],
+        6, (const char *)doc["date"]
+        // + mag variation + direction
+      );
+      if (bufLen < 25 || bufLen >= NMEA_MAX_SENTENCE_LEN) 
+        return ESP_OK; // sentence too long or didn't parse so bail
+      // checksum the sentence
+      uint8_t crc = 'G' ^ 'P' ^ 'R' ^ 'M' ^ 'C' ^ ',';
+      for (int i = 7; i < bufLen - 5; i++) // stop before * chr
+        crc ^= nmeaSentence[i];
+      nmeaSentence[bufLen - 4] = nmea_hex[crc >> 4]; // add hex crc to sentence
+      nmeaSentence[bufLen - 3] = nmea_hex[crc & 0x0f];
+
+      // add $GPRMC sentence to queue
+      xQueueSend(nmeaSentences, nmeaSentence, 0);
     }
     //send a throttle message if we're full
     if (!uxQueueSpacesAvailable(nmeaSentences))
@@ -344,7 +432,7 @@ void webServersStart()
   TCPserver.begin(config.getUInt("NMEA_PORT")); // start the TCP server
 }
 
-void webServersStop()
+void webServers_stop()
 {
   webServer.end();
   TCPserver.end();          // stop TCP server
@@ -382,10 +470,12 @@ void TCPsend(const char *message) {
   }
 
   for (WiFiClient &client : TCPclients) {
-    if (client && client.connected())
-      client.print(message);
-    else if (client)
-      client.stop();
+    if (client) {
+      if (!client.connected() || !client.print(message)) {
+        client.stop();
+        client = WiFiClient(); // reset the client object
+      }
+    }
   }
 }
 

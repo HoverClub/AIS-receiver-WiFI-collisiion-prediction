@@ -19,10 +19,10 @@ void printNetInfo()
 {
   Serial.println("\nActive Networks");
   Serial.println("---------------");
-  Serial.printf("  TCP AIS server is available on network %s at http://%s:%i\n", config.getString("aSSID").c_str(), WiFi.softAPIP().toString().c_str(), config.getUInt("NMEA_PORT"));
+  Serial.printf("  The TCP AIS/NMEA server is available on network %s at http://%s:%lu\n", config.getString("aSSID").c_str(), WiFi.softAPIP().toString().c_str(), config.getUInt("NMEA_PORT"));
   if (WiFi.status() == WL_CONNECTED)
     Serial.printf("  ...and on %s at http://%s:%i\n", config.getString("nSSID").c_str(), WiFi.localIP().toString().c_str(), config.getUInt("NMEA_PORT"));
-  Serial.printf("  UDP AIS server is broadcasting on port %i", config.getUInt("NMEA_PORT"));
+  Serial.printf("  UDP AIS server is broadcasting on port %lu", config.getUInt("NMEA_PORT"));
   Serial.println(WiFi.status() == WL_CONNECTED ? " on both networks" : "");
 }
 

@@ -56,7 +56,7 @@ void heapStats() {
   if (config.getBool("DEBUG")) {
     if ((millis() - heapStatTimer) > HEAP_STAT_TIME) {
       heapStatTimer = millis();
-      Serial.printf(">HeapFree:%u, minEver:%u, lgstBlk:%u, PSRAMfree:%u\r\n", 
+      Serial.printf(">HeapFree:%u, minEver:%u, lgstBlk:%u, PSRAMfree:%lu\r\n", 
         xPortGetFreeHeapSize(), xPortGetMinimumEverFreeHeapSize(), 
         heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), 
   #ifdef BOARD_HAS_PSRAM

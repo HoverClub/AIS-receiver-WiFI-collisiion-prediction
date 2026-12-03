@@ -66,6 +66,9 @@
  * 3. Add timestamp to AIS test data and to web display (last updated)
  * 4. NMEA0183 to NMEA2000 CAN output support. REquires decoding of all external (Serial1) and internannly generated
  *    (AIS, GPS, etc.) sentences to NMEA2000 PGNs.
+ *  https://ttlappalainen.github.io/NMEA2000/index.html
+ *  https://openships.ai/nmea-2000/navigation/
+ * 
  *  https://github.com/KimBP/VHFtoN2k/blob/master/VHFtoN2k/VHFtoN2k.ino
  *  https://github.com/AK-Homberger/NMEA2000-AIS-Gateway/blob/main/MyAISToN2k/MyAISToN2k.ino 
  *  https://github.com/AK-Homberger/NMEA2000WifiGateway-with-ESP32
@@ -79,7 +82,7 @@
  *
  * D1mini
  * RAM:   [==        ]  15.8% (used 51884 bytes from 327680 bytes)
- * Flash: [===       ]  33.0% (used 1037169 bytes from 3145728 bytes)
+ * Flash: [===       ]  33.0% (used 1037125 bytes from 3145728 bytes)
  *  
  * ESP32-S2
  * RAM:   [==        ]  17.9% (used 58704 bytes from 327680 bytes)
@@ -96,48 +99,10 @@
  *  https://github.com/KimBP/AIS
  *  https://gpsd.gitlab.io/gpsd/AIVDM.html#_types_1_2_and_3_position_report_class_a
  *  https://github.com/hoeken/PsychicHTTP
- * 
- * 
- * 
- * AIS xmt Bit ordering and encoding
- * =================================
- * See ITU_R A2-3.3.7 for full description.
- * 
- * Packet Structure
- * ----------------
- * Payload - "139Lg1..."
- * bitstream (lhs bit is received first)
- * preamble:    010101010101010101010101 (max 24bits)
- * start flag:  01111110
- * payload:     00100000 01001100 00111010 00111101 00111000 000001001010000000011010111010001000111000010011000001011001100000001110111000010011011011111001000000000000000000000000000000000
- * crc:         00000010 01110100
- * end flag:    01111110
- * 
- * Payload decoding:
- * Bytes are bit-reversed before transmit - lsb first (de-reversed below!)
- *   byte1    byte2    byte3    byte4    byte5
- * 7------0 7------0 7------0 7------0 7------0
- * 00000100 00110010 01011100 10111100 00011100
- * extract/decode 6bit ascii bytes:
- * 5----0
- * 000001                                       = '1'
- *       00 0011                                = '3'
- *              0010 01                         = '9'
- *                     011100                   = 'L'
- *                            101111            = 'g'
- *                                  00 0001     = '1'
- * 
  */
 
 #include <Arduino.h>
 #include <inttypes.h>
-#include <SPI.h>
-#include <Wire.h>
-#include <WiFi.h>
-#include <esp_wifi.h>
-#include "ESPmDNS.h"
-
-#include "TinyGPS++.h"
 
 #include "defines.h"
 #include "config.h"
@@ -145,25 +110,14 @@
 #include "packet_handler.h"
 #include "nmea.h"
 #include "stats.h"
-#include "config.h"
 #include "webservers.h"
 #include "serialcmds.h"
 
 uint32_t flash = millis(); // led flasher
 bool flagRestart = false;    // flag to restart if critical config parms changed
 
-String errStr = ""; // error string from web page POST
-
-extern const char* pBits[];
 extern bool got2ndRadio;
 extern Preferences config;
-// copies of some config parms used in int handler
-// can't call rpeferences from int handler!
-extern volatile uint8_t ph_hop;
-extern volatile bool ph_test;
-extern volatile bool ph_debug;
-extern volatile uint8_t ph_preamble;
-extern TinyGPSPlus gps;
 extern QueueHandle_t nmeaSentences;
 
 
@@ -194,72 +148,6 @@ void fatal_error(const char *err)
   }
 }
 
-static void syncRuntimeConfig()
-{
-  ph_debug = config.getBool("DEBUG");
-  ph_test = config.getBool("TEST");
-  ph_hop = config.getUInt("HOP");
-  ph_preamble = config.getUInt("PREAMBLE");
-  ph_setup_sync();
-}
-
-static void initWiFi()
-{
-  if (!(nmeaSentences = xQueueCreate(MAX_NMEA_QUEUE_LEN, NMEA_MAX_SENTENCE_LEN + 1)))  // queue for NMEA 
-    fatal_error("Unable to create NMEA sentence queue"); // bail...
-  
-  errStr = ""; // remove any web errors after a restart!
-  WiFi.setHostname("AISWIFI");
-  WiFi.mode(WIFI_MODE_APSTA);
-  IPAddress apIp = IPAddress(config.getUInt("aIP"));
-  IPAddress apSubnet = IPAddress(config.getUInt("aSUBNET"));
-  WiFi.softAPConfig(apIp, apIp, apSubnet);
-  WiFi.softAP(config.getString("aSSID").c_str(), config.getString("aPASSW").c_str());
-  // https://github.com/wellenvogel/esp32-nmea2000/commit/e2fdaf630f8249b5f030cf073750a322eec9dc40
-  esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20); // limit AP bandwidth to 20MHz to avoid UDP packet loss on broadcast
-  esp_wifi_set_ps(WIFI_PS_NONE); // disable power saving mode for AP & STA - otherwise we get dropped packets on the UDP broadcast!
-  if (config.getBool("DEBUG"))
-    Serial.printf("\n==================\nAIS v%s Startup\n==================\n\nActivating WiFi :\n  Access point %s started.\n", VERSION, config.getString("aSSID").c_str());
-
-  // connect to users network if specified & avail.
-  uint8_t timeout = 0; // default no network
-  if (strlen(config.getString("nSSID").c_str())) {
-    if (config.getBool("DEBUG"))
-      Serial.printf("  Connecting to local network %s", config.getString("nSSID").c_str());
-    timeout = NETWORK_TIMEOUT; // allow 5 seconds to connect to the local network
-    WiFi.begin(config.getString("nSSID").c_str(), config.getString("nPASSW").c_str());
-    while (timeout && WiFi.status() != WL_CONNECTED) {
-      delay(250);
-      if (config.getBool("DEBUG"))
-        Serial.print(".");
-      timeout--;
-    }
-    if (timeout) {
-      if (config.getBool("DEBUG"))
-        Serial.printf(" : IP is https://%s\n", WiFi.localIP().toString().c_str());
-    } else {
-      WiFi.disconnect();       // disconnect if we were unable to connect to the network
-      WiFi.mode(WIFI_MODE_AP); // switch to Access Point mode only
-      if (config.getBool("DEBUG"))
-        Serial.print(" : unable to connect to local network, Access Point AISWIFI only.\n");
-    }
-  }
-
-  // Start mDNS
-  if (WiFi.status() == WL_CONNECTED) {
-      if (!MDNS.begin(DNS_NAME))
-      Serial.println("  Error setting up mDNS responder!");
-    else {
-      MDNS.addService("http", "tcp", 80);
-      MDNS.addService("https", "tcp", 443);
-      Serial.printf("  mDNS responder started. Access device at https://%s.local\n", DNS_NAME);
-    }
-  }
-
-  if (config.getBool("DEBUG"))
-    printNetInfo();
-}
-
 //=====================================================================
 
 void setup() {
@@ -268,30 +156,25 @@ void setup() {
   while (!Serial && (millis() - serialTimer) < 2000);  //wait for 2secs for a serial connection being fully established
   delay(2000);
 
+  // configure LED and turn it off, we'll use it for error and other stuff
+  LED_OFF;
+  gpio_set_direction(LED, GPIO_MODE_OUTPUT);
+
   // default log level is set in platformio.ini to 4 - DEBUG for both release and debug builds.
   // For the debug build we change it dynamically based on the config.DEBUG value ... BUT turn
   //  it off during setup().  A release build will not display any debug info.
   // CORE_DEBUG_LEVEL in platformio.ini over-rides any in-code log assignment!
   // esp_log_level_set("*", ESP_LOG_NONE); // turn off until setup completed 
 
-  config_begin(); // start Preferences , load config info, setup serial baud & print config 
-  syncRuntimeConfig();
-
-  nmea_init(); // setup NMEA input/output
-
-  // configure LED and turn it off, we'll use it for error and other stuff
-  LED_OFF;
-  gpio_set_direction(LED, GPIO_MODE_OUTPUT);
-
-  initWiFi();
-  
-  webServersStart();
-
-  ph_setup();
+  config_begin();     // start Preferences , load config info, setup serial baud & print config 
+  nmea_init();        // setup NMEA input/output
+  webServers_setup(); // WiFi & server startup
+  ph_setup();         // setup packet handler, configure input pins, setup sync pattern matching, setup hop mode
+  stats_setup();   // stats for msgs recd per minute
 
   if (config.getBool("TEST")) { // in test mode we don't use the radio, but simulate it
-    radio_shutdown(); // put radios into shutdown to avoid damage when writing to radio DATA_PIN
-    // set the DATA_PIN as an output so we can supply an NRZI bitstream to the packet handler
+    radio_shutdown(); // put radios into shutdown to avoid damage when writing to jardware radio DATA_PINs
+    // set DATA_PIN as an output so we can supply an NRZI bitstream to the packet handler
     digitalWrite(DATA0_PIN, LOW);
     pinMode(DATA0_PIN, OUTPUT);
   } else {
@@ -299,12 +182,8 @@ void setup() {
     radio_setup(); // setup both radios - detects 2nd radio
   }
 
-  stats_setup();   // stats for msgs recd per minute
-
-  ph_start(0);      // start packet receiving
-  if (got2ndRadio) 
-    ph_start(1);    // start packet receiving on 2nd radio1 if present
-
+  ph_start(0);      // start packet receiving radio0 (and radio1 if present)
+  if (got2ndRadio) ph_start(1);
 }
 
 //=====================================================================
@@ -331,3 +210,4 @@ void loop() {
 }
 
 //-----------------------------------------------------
+

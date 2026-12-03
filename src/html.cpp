@@ -96,7 +96,7 @@ const char index_html[] = R"rawliteral(
 						
 						<div class="form-group">
 							<label for="nSSID">Network SSID</label>
-							<input type="text" id="nSSID" name="nSSID" value="%nSSID%" maxlength="32" placeholder="Your WiFi network name">
+							<input type="text" id="nSSID" name="nSSID" value="%nSSID%" minlength = 8 maxlength="32" placeholder="Your WiFi network name">
 						</div>
 						
 						<div class="form-group">

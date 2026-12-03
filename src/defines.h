@@ -25,7 +25,7 @@ enum hop_modes {
 #define DEFAULT_PASSWORD ""
 #define DEFAULT_AP_SSID "AISWIFI"
 #define DEFAULT_AP_IP IPAddress(10, 1, 1, 1) // default IP for soft AP
-#define DEFAULT_AP_PASSWORD "AISWIFI"
+#define DEFAULT_AP_PASSWORD "AIS_WIFI"
 #define DEFAULT_AP_SUBNET IPAddress(255, 255, 255, 0) // default subnet for soft AP
 #define DEFAULT_NMEA_PORT 10110 // default port for NMEA
 #define DEFAULT_NMEA_BAUD 1152  // default USB/serial baud rate / 100
@@ -42,6 +42,7 @@ enum hop_modes {
 
 // WiFi
 #define MAX_SSID_LEN 32
+#define MIN_SSID_LEN 8
 #define MAX_PASSW_LEN 63
 
 #define NMEA_MAX_SENTENCE_LEN 82 // maximum NMEA sentence length incl cr/lf
@@ -99,13 +100,13 @@ enum hop_modes {
   const int SCLK_PIN = GPIO_NUM_17;       // ora SCK (serial clock)
   
   // Radio shutdown pin - active high to shutdown both radios, low to enable
-  const int SDN_PIN = 17;        // wh radio SDN (shutdown if hi - always low!)
+  const int SDN_PIN = 16;        // wh radio SDN (shutdown if hi - always low!)
   
   // defined in Radio config file - RF_GPIO_PIN_CFG
-  const gpio_num_t CLOCK0_PIN = GPIO_NUM_16;  // grey: radio0 GPIO0 - data clk
-  const gpio_num_t DATA0_PIN = GPIO_NUM_15;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
-  const gpio_num_t CLOCK1_PIN = GPIO_NUM_13;  // radio1 GPIO0 - data clk
-  const gpio_num_t DATA1_PIN = GPIO_NUM_12;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK0_PIN = GPIO_NUM_15;  // grey: radio0 GPIO0 - data clk
+  const gpio_num_t DATA0_PIN = GPIO_NUM_8;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK1_PIN = GPIO_NUM_7;  // radio1 GPIO0 - data clk
+  const gpio_num_t DATA1_PIN = GPIO_NUM_6;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
 
   // NMEA serial input port Serial1
   #define SERIAL1_TXPIN 0    // not connected/used must be low to enter flash mode on esp32
@@ -203,13 +204,13 @@ enum hop_modes {
   const int SCLK_PIN = GPIO_NUM_17;       // ora SCK (serial clock)
   
   // Radio shutdown pin - active high to shutdown both radios, low to enable
-  const int SDN_PIN = 17;        // wh radio SDN (shutdown if hi - always low!)
+  const int SDN_PIN = 16;        // wh radio SDN (shutdown if hi - always low!)
   
   // defined in Radio config file - RF_GPIO_PIN_CFG
-  const gpio_num_t CLOCK0_PIN = GPIO_NUM_16;  // grey: radio0 GPIO0 - data clk
-  const gpio_num_t DATA0_PIN = GPIO_NUM_15;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
-  const gpio_num_t CLOCK1_PIN = GPIO_NUM_13;  // radio1 GPIO0 - data clk
-  const gpio_num_t DATA1_PIN = GPIO_NUM_12;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK0_PIN = GPIO_NUM_15;  // grey: radio0 GPIO0 - data clk
+  const gpio_num_t DATA0_PIN = GPIO_NUM_8;   // purple: radio0 GPIO1 radio data received - sample on RISING edge of clock
+  const gpio_num_t CLOCK1_PIN = GPIO_NUM_7;  // radio1 GPIO0 - data clk
+  const gpio_num_t DATA1_PIN = GPIO_NUM_6;   // radio1 GPIO1 radio data received - sample on RISING edge of clock
 
   // NMEA serial input port Serial1
   #define SERIAL1_TXPIN 0    // not connected/used must be low to enter flash mode on esp32

@@ -48,7 +48,6 @@ const uint8_t pkt_overhead = 8 + 16; // chan + crc bit count
 // check Serial1 for nmea data from other devices
 static uint8_t nmeaIdx = 0;
 static char nmeaInputBuffer[NMEA_MAX_SENTENCE_LEN + 1] = {0}; // incl space for terminator
-static uint8_t gpsIndex = 0;
 uint32_t msgTimer = 0; // test message delay timer
 TinyGPSPlus gps;
 int NodeAddress;                    // To store last Node Address
@@ -217,7 +216,7 @@ void nmea_input() {
         gpsCounter++; // seconds counter
 
         // construct nmea $GPRMC sentence
-        int bufLen = snprintf(nmeaInputBuffer, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%i,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%i,0,E,A*00\r\n",
+        int bufLen = snprintf(nmeaInputBuffer, NMEA_MAX_SENTENCE_LEN + 1, "$GPRMC,%lu,A,%.3f,%c,%.3f,%c,%.1f,%.1f,%i,0,E,A*00\r\n",
             tohhmmss(millis() / 1000),
             abs(toDegMin(our.lat)),
             our.lat >= 0 ? 'N' : 'S',
@@ -261,9 +260,7 @@ void nmea_input() {
       // if sentence end queue msg if it starts with valid NMEA chr, ignoring $GP msgs if GPS_WEB is enabled to avoid data conflict.
       if (c == 0x0a) {
         nmeaInputBuffer[nmeaIdx] = 0;
-        if (strchr("$!", nmeaInputBuffer[0]) != NULL 
-            && (config.getUInt("GPS") == GPS_ONBD || (config.getUInt("GPS") == GPS_WEB && strncmp(nmeaInputBuffer, "$GP", 3) != 0))
-           ) { 
+        if (config.getUInt("GPS") != GPS_WEB || strncmp(nmeaInputBuffer, "$GP", 3) != 0)  { // if GPS_WEB enabled, ignore $GP msgs from Serial1
           if (xQueueSend(nmeaSentences, nmeaInputBuffer, 0) != pdTRUE)
             Serial.println("NMEA sentence queue full");
         }
@@ -484,7 +481,7 @@ void nmea_sendJsonData() {
   // check if any AIS packets have arrived in fifos
   uint16_t size = 0;
   for (uint8_t radio = 0; radio < (got2ndRadio ? 2 : 1); radio++) {
-    while (size = fifo_get_packet(radio)) { // if got pkt process it
+    while ((size = fifo_get_packet(radio))) { // if got pkt process it
       stats_addStat(radio);
       nmea_process_packet(radio, size, json, vesselCount);   // process AIS packet, add NMEA sentence to queue and vessel data to JSON object (if type1-3/5) - then remove fifo packet
       watchdogTimer = millis();           // reset watchdog timer as we got a packet    

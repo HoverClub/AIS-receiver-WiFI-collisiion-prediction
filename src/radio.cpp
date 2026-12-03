@@ -14,7 +14,6 @@
 #include "defines.h"
 #include "radio.h"
 #include "radio_config.h"
-//#include "radio_config_Si4463.h"
 #include "config.h"
 
 // Define SPI settings: 4MHz (safe for Si446x), MSB First, Mode 0
@@ -262,6 +261,7 @@ void IRAM_ATTR radio_start_rx(uint8_t radio, uint8_t channel, uint8_t start_cond
 }
 
 void radio_shutdown() {
+  pinMode(SDN_PIN, OUTPUT); // test mode doesn't set as output so do it here!
   SHUTDOWN;
   SPI.end();					// end SPI communication
 }
@@ -324,8 +324,9 @@ bool radio_send_command(uint8_t radio, uint8_t cmd, const uint8_t *send_buffer, 
       }	
     }
   }
-  char ferr[64] = {0}; 
-  snprintf(ferr, sizeof(ferr), "radio timeout waiting to send command or get a response, cmd: %02X\n", cmd);
+  const char pattern[] = {"radio timeout waiting to send command or get a response, cmd: 0x%02X\n"};
+  char ferr[sizeof(pattern)] = {0}; 
+  snprintf(ferr, sizeof(ferr), pattern, cmd);
   fatal_error(ferr);
   return false; // never gets here!!!
 }

@@ -177,12 +177,20 @@ void ph_setup(void)
 
   ph_setup_sync();
 
+  ph_setup_sync(); // pattern matching for preamble + start flag depends on preamble length
+
   // hop mode
   if (config.getUInt("HOP") != HOP_AUTO)
     ph_radio_channel = config.getUInt("HOP"); // fixed channel
   ph_hop = config.getUInt("HOP"); // make copy for int handler
 
   if (config.getBool("TEST")) resetPositions();
+
+  // setup run time flags copies
+  ph_debug = config.getBool("DEBUG");
+  ph_test = config.getBool("TEST");
+  ph_hop = config.getUInt("HOP");
+  ph_preamble = config.getUInt("PREAMBLE");
 }
 
 // check if we should hop channel
@@ -243,8 +251,8 @@ void IRAM_ATTR ph_irq_handler1(void) {
   Radio has 256bit (max.) Slot frames:
     > Up to 24bits training/preamble bit pattern (0101... or 1010...)
     > Start flag 0x7e
-    > Data - normally 168bits (BUT up to 5 sequential 256b slots can be used for a single data transfer, 256 x 4 + 168 = 1192bits (149bytes)
-      Data is sent as 6 bit values packed into reversed 8bit bytes - sent LSB first witha zero stuff bit inserted every 5 '1's.
+    > Data - 168bits if one slot (BUT up to 5 sequential 256b slots can be used for a single packet transfer, 256 x 4 + 168 = 1192bits (149bytes)
+      Data is sent as 6 bit values packed into reversed 8bit bytes - sent LSB first with a zero stuff bit inserted every 5 '1's.
       ITU-R A2-3.3.7 specified lsb first msg format
     > 16bit CRC (FRC)
     > End flag 0x7e
@@ -255,19 +263,18 @@ void IRAM_ATTR ph_irq_handler1(void) {
 
     Process:
     1. Look for a bit pattern match for the preamble + start byte.
-    2. Allocate fifo space for new packet (if fifo full discard packet). Save channel number byte into fifo
-    3. Prefetch the first 8 bits (used to look-ahead for end flag byte) then process payload data.
+    2. Allocate fifo space for new packet (if fifo full discard the packet). Save channel number byte into fifo
+    3. Prefetch the first 8 bits (used to look-ahead for end flag byte) then process payload data as recd.
     4. Check the bit count is less than the max_bit_cnt for this packet type (default is 168)
-    5. Check if a stuff bit is expected and that it is valid.  If not a stuff bit: 
-      a. Save to fifo
+    5. Check if a stuff bit is expected and that it is zero.  If not a stuff bit: 
+      a. Save bit to fifo
       b. crc bit
-      c. If this is the 1st complete packet byte recd, extract msg Type# and lookup the # of bits there should be in 
-         this packet type.
+      c. If this is the 1st complete packet byte recd, lookup the # of bits there should be in this packet type.
     6. If end flag detected (in look ahead buffer) AND correct # bits have been recd AND the crc is correct, save the 
        bitcount to fifo and move to next fifo slot.
 
-    FIFO packet entry contents:
-      <ch8><packet data><crc16><bitcount16>
+    FIFO packet entry format:
+        <ch8><packet data><crc16><bitcount16>
 
     Handler restart/errors:
     - Too many bits recd for msg type.
@@ -277,6 +284,35 @@ void IRAM_ATTR ph_irq_handler1(void) {
     - Invalid/missing stuff bit. 
     
   https://stackoverflow.com/questions/72360465/crc16-ccitt-for-shipborne-ais#72362527
+
+   AIS xmt Bit ordering and encoding
+  =================================
+  See ITU_R A2-3.3.7 for full description.
+  
+  Packet Structure
+  ----------------
+  Payload - "139Lg1..."
+  bitstream (lhs bit is received first)
+  preamble:    010101010101010101010101 (max 24bits)
+  start flag:  01111110
+  payload:     00100000 01001100 00111010 00111101 00111000 000001001010000000011010111010001000111000010011000001011001100000001110111000010011011011111001000000000000000000000000000000000
+  crc:         00000010 01110100
+  end flag:    01111110
+  
+  Payload decoding:
+  Bytes are bit-reversed before transmit - lsb first (un-reversed below!)
+    byte1    byte2    byte3    byte4    byte5
+  7------0 7------0 7------0 7------0 7------0
+  00000100 00110010 01011100 10111100 00011100
+  extract/decode 6bit ascii bytes:
+  5----0
+  000001                                       = '1'
+        00 0011                                = '3'
+               0010 01                         = '9'
+                      011100                   = 'L'
+                             101111            = 'g'
+                                   00 0001     = '1'
+  
 */
 // This method must complete in a few microseconds, worst case!
 uint8_t IRAM_ATTR processNRZIBit(uint8_t radio, uint8_t bit) {
@@ -315,8 +351,14 @@ uint8_t IRAM_ATTR processNRZIBit(uint8_t radio, uint8_t bit) {
     {
       // prefetch the 1st 8 packet bits into the MSByte of mbitBuffer so we can 'look ahead' for the end flag byte
       ++mBitCount[radio]; // count prefetch bits, is also offset past chan # in fifo
-      if (mBitCount[radio] == 8)
+      if (mBitCount[radio] == 8) {
+        // check if msgid is valid (doesn't have stuff bits!) - in b2-6 of the 1st 8 bits recd (no stuff bits as only 5bits and < 28)
+        uint8_t msgID = (mbitBuffer[radio] >> 26) & 0x1f;
+        if (msgID == 0 || msgID > 27) // msg id 1-27?
+          return RESTART_RX; // invalid ID#
+        ph_max_bit_cnt[radio] = msgBitCount[msgID] + 8 + 16; // get correct # of bits expected for this msg + ch# + crc16
         mBitState[radio] = BIT_STATE_IN_PACKET;
+      }
       break;
     }
 
@@ -333,37 +375,27 @@ uint8_t IRAM_ATTR processNRZIBit(uint8_t radio, uint8_t bit) {
 
       // check for a stuff bit
       if (mOneBitCount[radio] == 5) {		// do we expect one...
-        if (decodedBit) {  // if stuff bit is not zero then packet is invalid
+        if (decodedBit) {  // if stuff bit != zero then packet is invalid
           if (ph_debug) ESP_LOGD("PH", "stfB ch%i bcnt: %i bfr:0x%08X\n", ph_radio_channel, mBitCount[radio], mbitBuffer[radio]);
           return RESTART_RX; // reset state machine
         }
         ignoreBit = 1; // bit is a zero stuff bit so don't add it to the packet buffer
       }
 
-      if (decodedBit) 
-        ++mOneBitCount[radio]; // count ones for stuff-bit detection, resets to 0 on zero bit
-      else 
-        mOneBitCount[radio] = 0; // also clrs cnt if a stuff bit has been detected
+      if (decodedBit) ++mOneBitCount[radio]; // count ones for stuff-bit detection, resets to 0 on zero bit
+      else mOneBitCount[radio] = 0; // also clrs cnt if a stuff bit has been detected
 
       // stuff bits arent' crc'ed or saved to the packet
       if (!ignoreBit) {
         // Save bit into fifo lsb first (1st bit recd is 2nd 6bit byte b4 - 45012345!)
-        bitWrite(fifo_buffer[radio][mFifoByteOffset], mBitCount[radio] & 0x0007, decodedBit);
-        mBitCount[radio]++; // count valid bits recd (incl ch# & crc16 but NOT bitcount16 or end flag)
+        bitWrite(fifo_buffer[radio][mFifoByteOffset], mBitCount[radio]++ & 0x0007, decodedBit); // count valid bits recd (incl ch# & crc16 but NOT bitcount16 or end flag)
         if ((decodedBit ^ rx_crc[radio]) & 0x0001)					// CCITT CRC calculation (according to Dr. Dobbs)
           rx_crc[radio] = (rx_crc[radio] >> 1) ^ 0x8408;
         else
           rx_crc[radio] >>= 1;
-
-        if (mBitCount[radio] == 16) { // got 1st 8 bits of packet data (msg type)?
-          uint8_t msgID = (fifo_buffer[radio][mFifoByteOffset] >> 2); // msgID# is in b2-7 >> 0-5
-          if (msgID > 27 || msgID == 0) // msg id 1-27?
-            return RESTART_RX; // invalid ID#
-          ph_max_bit_cnt[radio] = msgBitCount[msgID] + 8 + 16; // update max bit counter with correct # of bits expected + ch# + crc16
-        } 
       }
  
-      // Have we just prefetched an end flag byte (very last bit recd could be a stuff bit but we still check!)
+      // Have we just prefetched an end flag byte (last bit recd could be a stuff bit but we still check!)
       if (mbitBuffer[radio] >> 24 == STARTEND_FLAG && mBitCount[radio] == ph_max_bit_cnt[radio]) { // got a complete packet?
         // the packet crc (last two bytes) is also crc'ed so the result is a constant RX_CRC.
         if (rx_crc[radio] == RX_CRC) {
@@ -394,7 +426,7 @@ void IRAM_ATTR ph_restart(uint8_t radio, uint8_t bit) {
   mLastNRZIBit[radio] = bit;
   mBitCount[radio] = 0;
   mbitBuffer[radio] = 0;
-  ph_max_bit_cnt[radio] = 168 + 8;               // default packet bit length
+  ph_max_bit_cnt[radio] = 168 + 8;            // default packet bit length
   rx_crc[radio] = 0xffff;                     // reset CRC for new packet
   ph_hop_counter = (ph_preamble + 8) * 2;     // # bits to wait for preamble+startflag
   mBitState[radio] = BIT_STATE_PREAMBLE_SYNC; // next state: wait for training sequence
@@ -479,7 +511,6 @@ void sendSync() {  // send sync word
 
 // msb 1st?
 void addBits(uint16_t start, uint16_t count, uint32_t val) {
-  uint8_t bitNum;
 //Serial.printf("st:%i, cnt:%i val:%i\n", start,count,val);
   for (int i = count - 1; i >= 0; i--) {
       bitWrite(aisBits[start >> 3], start & 0x07, (val >> i) & 1);

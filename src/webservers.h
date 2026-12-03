@@ -3,8 +3,8 @@
 
 #include <stdint.h>
 
-void webServersStart();
-void webServersStop();
+void webServers_setup();
+void webServers_stop();
 
 void WSsend(const char* sentence);
 void UDPsend(const char* sentence);
